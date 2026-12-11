@@ -1,0 +1,97 @@
+name: Build CinoBlox IPA
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract project archive when needed
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # If project.yml is already at the repository root, no extraction is needed.
+          if [[ -f project.yml ]]; then
+            echo "Found project.yml at repository root."
+          else
+            archive=""
+
+            # Prefer the named CinoBlox archive, otherwise use the first ZIP in the repo.
+            if [[ -f CinoBlox-Roblox-Connected.zip ]]; then
+              archive="CinoBlox-Roblox-Connected.zip"
+            elif [[ -f CinoBlox-GitHub-Project.zip ]]; then
+              archive="CinoBlox-GitHub-Project.zip"
+            else
+              archive="$(find . -maxdepth 2 -type f -iname '*.zip' -print -quit || true)"
+            fi
+
+            if [[ -z "$archive" ]]; then
+              echo "ERROR: project.yml was not found and no ZIP archive exists in the repository."
+              echo "Put CinoBlox-Roblox-Connected.zip in the repository root, or commit the extracted project files."
+              exit 1
+            fi
+
+            echo "Extracting $archive"
+            mkdir -p extracted-project
+            unzip -q "$archive" -d extracted-project
+
+            # ZIPs may contain the project directly or inside one top-level folder.
+            project_file="$(find extracted-project -name project.yml -print -quit)"
+            if [[ -z "$project_file" ]]; then
+              echo "ERROR: project.yml was not found inside $archive"
+              exit 1
+            fi
+            project_dir="$(dirname "$project_file")"
+            cp -R "$project_dir"/. .
+          fi
+
+          if [[ ! -f project.yml || ! -d CinoBlox ]]; then
+            echo "ERROR: expected project.yml and CinoBlox/ after extraction."
+            exit 1
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build for physical iOS devices
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project CinoBlox.xcodeproj \
+            -scheme CinoBlox \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/CinoBlox.app"
+          test -d "$APP_PATH"
+          mkdir -p ipa/Payload
+          cp -R "$APP_PATH" ipa/Payload/CinoBlox.app
+          (cd ipa && /usr/bin/zip -qr ../CinoBlox-unsigned.ipa Payload)
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CinoBlox-unsigned-IPA
+          path: CinoBlox-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
